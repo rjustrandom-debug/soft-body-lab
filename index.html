@@ -205,6 +205,8 @@ function build(kind,img){
  // cluster rest data
  B.cl=clusters.map(m=>{let cx=0,cy=0;for(const i of m){cx+=B.RX[i];cy+=B.RY[i]}cx/=m.length;cy/=m.length;return{m:Int32Array.from(m),qx:Float32Array.from(m,i=>B.RX[i]-cx),qy:Float32Array.from(m,i=>B.RY[i]-cy)}});
  let cx=0,cy=0;for(let i=0;i<n;i++){cx+=B.RX[i];cy+=B.RY[i]}B.rcx=cx/n;B.rcy=cy/n;
+ let maxGy=0;for(const q of pts)maxGy=Math.max(maxGy,q.gy);
+ B.PIN=Uint8Array.from(pts,q=>kind==='picture'&&q.gy>=maxGy-1?1:0); // bottom two rows of a picture stay put
  reset();upload();
 }
 function reset(lift=0){const tip=lift?(Math.random()-.5)*.25:0;for(let i=0;i<B.n;i++){const y=B.RY[i]-B.rcy;B.X[i]=B.RX[i]+y*tip;B.Y[i]=B.RY[i]-lift;B.VX[i]=lift?(Math.random()-.5)*40:0;B.VY[i]=0}}
@@ -235,6 +237,8 @@ function step(dt){
    const an=Math.atan2(s,co)*(1-post),cs=Math.cos(an),sn=Math.sin(an),w=post*.06;
    cx=lerp(cx,B.rcx,post*.35);cy=lerp(cy,B.rcy,post*.35); // a standing person keeps their footing
    for(let i=0;i<n;i++){const qx=RX[i]-B.rcx,qy=RY[i]-B.rcy;X[i]+=(cx+cs*qx-sn*qy-X[i])*w;Y[i]+=(cy+sn*qx+cs*qy-Y[i])*w}}
+  // a picture is a jelly stuck to a plate: its base is fixed and every point is drawn back home, so a pull stretches only that spot
+  if(B.kind==='picture'){const w=lerp(.004,.05,back)*(1-soft*.7);for(let i=0;i<n;i++){const k=B.PIN[i]?1:w;X[i]+=(RX[i]-X[i])*k;Y[i]+=(RY[i]-Y[i])*k}}
   hands();
   // floor and walls
   for(let i=0;i<n;i++){
