@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Soft body lab</title>
+<style>
+:root{color-scheme:dark;--bg:#14181c;--panel:#1d2329;--btn:#2b343c;--ink:#eef1f3;--dim:#a9b4bc;--acc:#ff9a5c}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,system-ui,"Segoe UI",sans-serif;display:flex;overflow:hidden}
+#stage{flex:1;position:relative;touch-action:none;cursor:grab;background:radial-gradient(120% 80% at 50% 10%,#2a3440,#14181c 70%)}
+#stage.down{cursor:grabbing}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#side{width:260px;flex:none;background:var(--panel);padding:14px;overflow:auto}
+h1{font-size:20px;margin:0 0 4px}
+.note{color:var(--dim);font-size:13px;margin:0 0 12px}
+.lbl{font-size:12px;color:var(--dim);margin:10px 0 5px}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+button{flex:1 1 40%;min-height:40px;font:inherit;color:inherit;background:var(--btn);border:0;border-radius:9px;padding:8px 6px;cursor:pointer}
+button[aria-pressed=true]{background:var(--acc);color:#2b1406;font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+label.s{display:block;margin:8px 0;font-size:14px}
+label.s b{float:right;color:var(--acc);font-weight:500;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 0}
+#file{display:none}
+#stats{position:absolute;left:10px;top:8px;font-size:12px;color:var(--dim);pointer-events:none}
+@media(max-width:700px){body{flex-direction:column}#side{width:auto;max-height:40%;padding:10px 12px}h1{font-size:17px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<div id="stage"><canvas id="gl"></canvas><canvas id="ov"></canvas><div id="stats"></div></div>
+<div id="side">
+<h1>Soft body lab</h1>
+<p class="note">A made-up jelly person. Pinch, grab, poke or slap it and watch the soft tissue wobble and spring back.</p>
+
+<div class="lbl">Body</div>
+<div class="row" id="bodies">
+ <button data-body="person" aria-pressed="true">Person</button>
+ <button data-body="picture" aria-pressed="false">Picture…</button>
+</div>
+<input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif">
+<p class="note" id="picnote" style="margin-top:6px">Picture turns any image into jelly. It stays on this device and is never sent anywhere.</p>
+
+<div class="lbl">Hand</div>
+<div class="row" id="tools">
+ <button data-tool="pinch" aria-pressed="true">Pinch</button>
+ <button data-tool="grab" aria-pressed="false">Grab limb</button>
+ <button data-tool="poke" aria-pressed="false">Poke</button>
+ <button data-tool="slap" aria-pressed="false">Slap</button>
+</div>
+
+<div class="lbl">Presets</div>
+<div class="row" id="presets">
+ <button data-p="human">Human</button>
+ <button data-p="jelly">Jelly</button>
+ <button data-p="firm">Firm</button>
+ <button data-p="ragdoll">Ragdoll</button>
+</div>
+
+<label class="s">Fat softness <b id="v_soft"></b><input type="range" id="soft" min="0" max="100"></label>
+<label class="s">Spring back <b id="v_back"></b><input type="range" id="back" min="0" max="100"></label>
+<label class="s">Wobble <b id="v_wob"></b><input type="range" id="wob" min="0" max="100"></label>
+<label class="s">Posture (muscle) <b id="v_post"></b><input type="range" id="post" min="0" max="100"></label>
+<label class="s">Gravity <b id="v_grav"></b><input type="range" id="grav" min="0" max="100"></label>
+
+<div class="row" style="margin-top:10px">
+ <button id="mesh" aria-pressed="false">Mesh</button>
+ <button id="slow" aria-pressed="false">Slow motion</button>
+ <button id="reset">Reset</button>
+ <button id="drop">Drop</button>
+</div>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const st=$('stage'),cv=$('gl'),ov=$('ov'),oc=ov.getContext('2d');
+const gl=cv.getContext('webgl',{premultipliedAlpha:true,antialias:true});
+
+/* ---------- settings ---------- */
+const PRE={
+ human:{soft:55,back:55,wob:45,post:70,grav:100},
+ jelly:{soft:90,back:35,wob:85,post:55,grav:100},
+ firm:{soft:15,back:85,wob:25,post:85,grav:100},
+ ragdoll:{soft:50,back:55,wob:40,post:0,grav:100}};
+const set={...PRE.human};
+let tool='pinch',showMesh=false,slow=false,bodyKind='person';
+
+/* ---------- the made-up person: tapered capsules in body units (≈230 units per metre) ---------- */
+const FLOOR=203;
+const L=[ // name, a, b, r0, r1, fat, parent
+ ['head',[0,-192],[0,-192],36,36,.45,1],
+ ['neck',[0,-162],[0,-142],14,14,.3,2],
+ ['chest',[0,-122],[0,-75],40,37,.55,-1],
+ ['belly',[0,-75],[0,-35],37,35,1,2],
+ ['hips',[-14,-8],[14,-8],30,30,.8,3],
+ ['uarmL',[-40,-120],[-60,-58],14,11,.8,2],
+ ['farmL',[-60,-58],[-71,4],11,8.5,.4,5],
+ ['handL',[-72,10],[-75,26],9.5,8,.2,6],
+ ['thighL',[-19,0],[-22,100],21,14,.9,4],
+ ['shinL',[-22,100],[-23,184],14,9,.5,8],
+ ['footL',[-23,190],[-38,195],9,7,.1,9]];
+// mirror the left side
+for(const k of [5,6,7,8,9,10]){const p=L[k];L.push([p[0].replace('L','R'),[-p[1][0],p[1][1]],[-p[2][0],p[2][1]],p[3],p[4],p[5],p[6]<5?p[6]:p[6]+6])}
+const PARTS=L.map(p=>({name:p[0],a:p[1],b:p[2],r0:p[3],r1:p[4],fat:p[5],parent:p[6]}));
+const TORSO=new Set([1,2,3,4]);
+function capDist(p,x,y){const ax=p.a[0],ay=p.a[1],bx=p.b[0]-ax,by=p.b[1]-ay,l=bx*bx+by*by;let t=l?((x-ax)*bx+(y-ay)*by)/l:0;t=Math.max(0,Math.min(1,t));const cx=ax+bx*t,cy=ay+by*t,r=p.r0+(p.r1-p.r0)*t,d=Math.hypot(x-cx,y-cy);return{d:d-r,f:Math.min(1,d/r)}}
+
+/* ---------- textures ---------- */
+const TB={x0:-112,y0:-242,w:224,h:452,k:2.4}; // texture box in body units, px per unit
+function drawPerson(){
+ const c=document.createElement('canvas');c.width=Math.round(TB.w*TB.k);c.height=Math.round(TB.h*TB.k);
+ const g=c.getContext('2d');g.setTransform(TB.k,0,0,TB.k,-TB.x0*TB.k,-TB.y0*TB.k);
+ const cap=(p,col,grow=0,t0=0,t1=1)=>{g.fillStyle=col;const n=16;for(let i=0;i<=n;i++){const t=t0+(t1-t0)*i/n,x=p.a[0]+(p.b[0]-p.a[0])*t,y=p.a[1]+(p.b[1]-p.a[1])*t,r=p.r0+(p.r1-p.r0)*t+grow;g.beginPath();g.arc(x,y,Math.max(.5,r),0,7);g.fill()}};
+ const skin='#e6ad86',line='#4b2f22',light='#f6cdaa';
+ // ears
+ for(const s of[-1,1]){g.fillStyle=line;g.beginPath();g.arc(s*35,-190,9,0,7);g.fill();g.fillStyle=skin;g.beginPath();g.arc(s*35,-190,7,0,7);g.fill()}
+ PARTS.forEach(p=>cap(p,line,2));
+ PARTS.forEach(p=>cap(p,skin));
+ g.save();g.globalAlpha=.45;g.filter='blur(5px)';PARTS.forEach(p=>cap(p,light,-p.r0*.5));g.restore();
+ // t-shirt
+ g.save();g.beginPath();g.rect(-200,-146,400,122);g.clip();
+ const shirt='#3f6fc4',shirtD='#2a4f93';
+ [2,3,4].forEach(i=>cap(PARTS[i],shirtD,1.2));[5,11].forEach(i=>cap(PARTS[i],shirtD,1.5,0,.5));
+ [2,3,4].forEach(i=>cap(PARTS[i],shirt));[5,11].forEach(i=>cap(PARTS[i],shirt,.3,0,.48));
+ g.restore();
+ // neckline
+ g.strokeStyle=shirtD;g.lineWidth=2.5;g.beginPath();g.arc(0,-146,13,.15*Math.PI,.85*Math.PI);g.stroke();
+ // shorts
+ g.save();g.beginPath();g.rect(-200,-24,400,300);g.clip();
+ const sh='#30323d',shD='#1d1e25';
+ [3,4].forEach(i=>cap(PARTS[i],shD,1.5));[8,14].forEach(i=>cap(PARTS[i],shD,1.5,0,.45));
+ [3,4].forEach(i=>cap(PARTS[i],sh));[8,14].forEach(i=>cap(PARTS[i],sh,.3,0,.43));
+ g.restore();
+ g.fillStyle='#55586a';g.fillRect(-36,-25,72,4);
+ // shoes
+ [10,16].forEach(i=>{cap(PARTS[i],'#222',2.2);cap(PARTS[i],'#f1f1f1',1)});
+ // face
+ g.save();g.beginPath();g.arc(0,-192,36,0,7);g.clip();
+ g.fillStyle='#3a271c';g.beginPath();g.arc(0,-196,39,Math.PI*1.02,Math.PI*1.98);g.fill();
+ g.beginPath();g.ellipse(-8,-218,26,12,-.25,0,7);g.fill();g.restore();
+ g.fillStyle='#3a271c';g.beginPath();g.ellipse(-6,-224,30,12,-.2,0,7);g.fill();
+ for(const s of[-1,1]){
+  g.fillStyle='#fff';g.beginPath();g.ellipse(s*13,-193,6.5,4.8,0,0,7);g.fill();
+  g.fillStyle='#2b1d15';g.beginPath();g.arc(s*13+.8,-192.6,2.8,0,7);g.fill();
+  g.strokeStyle='#3a271c';g.lineWidth=2.4;g.lineCap='round';g.beginPath();g.moveTo(s*7,-202);g.quadraticCurveTo(s*13,-205,s*20,-201);g.stroke();
+  g.fillStyle='rgba(220,90,80,.18)';g.beginPath();g.arc(s*20,-180,7,0,7);g.fill()}
+ g.strokeStyle=line;g.lineWidth=1.8;g.beginPath();g.moveTo(1,-190);g.quadraticCurveTo(4,-182,-1,-180);g.stroke();
+ g.strokeStyle='#8a3d32';g.lineWidth=2.4;g.beginPath();g.moveTo(-9,-172);g.quadraticCurveTo(0,-166,9,-172);g.stroke();
+ return c}
+
+/* ---------- body build ---------- */
+const SP=7; // grid spacing
+let B=null; // current body
+function build(kind,img){
+ const pts=[],idx=new Map();
+ let partOf,fatOf,uv,adj,clusters=[],box;
+ if(kind==='person'){
+  box={x0:-115,y0:-235,x1:115,y1:206};
+  const tex=drawPerson();
+  for(let y=box.y0;y<=box.y1;y+=SP)for(let x=box.x0;x<=box.x1;x+=SP){
+   let best=-1,bd=1e9,bf=0;
+   PARTS.forEach((p,i)=>{const r=capDist(p,x,y);if(r.d<bd){bd=r.d;best=i;bf=r.f}});
+   if(bd<SP*.85){const i=pts.length;idx.set(x+','+y,i);pts.push({x,y,part:best,f:bf,gx:Math.round((x-box.x0)/SP),gy:Math.round((y-box.y0)/SP)})}}
+  adj=(a,b)=>a===b||PARTS[a].parent===b||PARTS[b].parent===a||(TORSO.has(a)&&TORSO.has(b));
+  B={tex,toUV:(x,y)=>[(x-TB.x0)/TB.w,(y-TB.y0)/TB.h]};
+  PARTS.forEach((p,pi)=>{const m=[];pts.forEach((q,i)=>{if(q.part===pi||adj(q.part,pi)&&capDist(p,q.x,q.y).d<(TORSO.has(pi)&&TORSO.has(q.part)?10:1.5))m.push(i)});if(m.length>2)clusters.push(m)});
+  fatOf=q=>PARTS[q.part].fat*q.f*q.f;
+ }else{
+  const H=300,k=Math.min(H/img.height,220/img.width),w=img.width*k,h=img.height*k;
+  const tex=document.createElement('canvas');tex.width=Math.min(1400,Math.round(img.width));tex.height=Math.round(tex.width*img.height/img.width);
+  const tg=tex.getContext('2d');tg.drawImage(img,0,0,tex.width,tex.height);
+  const a=tg.getImageData(0,0,tex.width,tex.height).data;
+  box={x0:-w/2,y0:FLOOR-2-h,x1:w/2,y1:FLOOR-2};
+  const alphaAt=(x,y)=>{const u=Math.round((x-box.x0)/w*(tex.width-1)),v=Math.round((y-box.y0)/h*(tex.height-1));if(u<0||v<0||u>=tex.width||v>=tex.height)return 0;return a[(v*tex.width+u)*4+3]};
+  for(let y=box.y0;y<=box.y1+.01;y+=SP)for(let x=box.x0;x<=box.x1+.01;x+=SP){
+   let on=false;for(let dy=-1;dy<=1&&!on;dy++)for(let dx=-1;dx<=1&&!on;dx++)if(alphaAt(x+dx*SP*.6,y+dy*SP*.6)>20)on=true;
+   if(on){const i=pts.length;idx.set(x.toFixed(2)+','+y.toFixed(2),i);pts.push({x,y,part:0,f:.7,gx:Math.round((x-box.x0)/SP),gy:Math.round((y-box.y0)/SP)})}}
+  adj=()=>true;
+  B={tex,toUV:(x,y)=>[(x-box.x0)/w,(y-box.y0)/h]};
+  const gw=Math.ceil(w/SP)+1,gh=Math.ceil(h/SP)+1,blk=6,stp=3;
+  for(let by=0;by<gh;by+=stp)for(let bx=0;bx<gw;bx+=stp){const m=[];pts.forEach((q,i)=>{if(q.gx>=bx&&q.gx<bx+blk&&q.gy>=by&&q.gy<by+blk)m.push(i)});if(m.length>3)clusters.push(m)}
+  fatOf=()=>.7;
+ }
+ // grid lookup
+ const grid=new Map();pts.forEach((q,i)=>grid.set(q.gx+','+q.gy,i));
+ const at=(x,y)=>grid.get(x+','+y);
+ // springs and triangles
+ const spr=[],tri=[];
+ const ok=(i,j)=>i!==undefined&&j!==undefined&&adj(pts[i].part,pts[j].part);
+ pts.forEach((q,i)=>{for(const[dx,dy]of[[1,0],[0,1],[1,1],[1,-1],[2,0],[0,2]]){const j=at(q.gx+dx,q.gy+dy);if(ok(i,j)&&(Math.abs(dx)+Math.abs(dy)<2||pts[i].part===pts[j].part||TORSO.has(pts[i].part)&&TORSO.has(pts[j].part)))spr.push(i,j,Math.hypot(pts[j].x-q.x,pts[j].y-q.y))}});
+ pts.forEach((q,i)=>{const a=i,b=at(q.gx+1,q.gy),c=at(q.gx,q.gy+1),d=at(q.gx+1,q.gy+1);
+  const t=(p,r,s)=>{if(ok(p,r)&&ok(r,s)&&ok(p,s))tri.push(p,r,s)};
+  if(b!==undefined&&c!==undefined&&d!==undefined){t(a,b,d);t(a,d,c)}
+  else if(b!==undefined&&c!==undefined)t(a,b,c);
+  else if(b!==undefined&&d!==undefined)t(a,b,d);
+  else if(c!==undefined&&d!==undefined)t(a,d,c)});
+ {// a cell missing its top-left corner
+  const seen=new Set(tri.map((v,k)=>k%3===0?tri.slice(k,k+3).sort().join():null));
+  pts.forEach(q=>{const b=at(q.gx,q.gy),c=at(q.gx-1,q.gy),d=at(q.gx,q.gy-1),e=at(q.gx-1,q.gy-1);if(e===undefined&&c!==undefined&&d!==undefined&&ok(b,c)&&ok(b,d)&&ok(c,d)){const s=[d,c,b].sort().join();if(!seen.has(s))tri.push(d,c,b)}})}
+ const n=pts.length;
+ Object.assign(B,{kind,n,pts,spr,tri,clusters,
+  X:new Float32Array(n),Y:new Float32Array(n),OX:new Float32Array(n),OY:new Float32Array(n),VX:new Float32Array(n),VY:new Float32Array(n),
+  RX:Float32Array.from(pts,q=>q.x),RY:Float32Array.from(pts,q=>q.y),FAT:Float32Array.from(pts,fatOf),
+  DX:new Float32Array(n),DY:new Float32Array(n),CN:new Float32Array(n),
+  part:Int16Array.from(pts,q=>q.part)});
+ // cluster rest data
+ B.cl=clusters.map(m=>{let cx=0,cy=0;for(const i of m){cx+=B.RX[i];cy+=B.RY[i]}cx/=m.length;cy/=m.length;return{m:Int32Array.from(m),qx:Float32Array.from(m,i=>B.RX[i]-cx),qy:Float32Array.from(m,i=>B.RY[i]-cy)}});
+ let cx=0,cy=0;for(let i=0;i<n;i++){cx+=B.RX[i];cy+=B.RY[i]}B.rcx=cx/n;B.rcy=cy/n;
+ reset();upload();
+}
+function reset(lift=0){const tip=lift?(Math.random()-.5)*.25:0;for(let i=0;i<B.n;i++){const y=B.RY[i]-B.rcy;B.X[i]=B.RX[i]+y*tip;B.Y[i]=B.RY[i]-lift;B.VX[i]=lift?(Math.random()-.5)*40:0;B.VY[i]=0}}
+
+/* ---------- physics (position based dynamics with cluster shape matching) ---------- */
+const lerp=(a,b,t)=>a+(b-a)*t;
+let halfW=200,topY=-400;
+function step(dt){
+ const {n,X,Y,OX,OY,VX,VY,RX,RY,FAT,DX,DY,CN,cl,spr}=B;
+ const soft=set.soft/100,back=set.back/100,wob=set.wob/100,post=set.post/100,g=2200*set.grav/100;
+ const damp=lerp(.06,.0025,wob);
+ for(let i=0;i<n;i++){VY[i]+=g*dt;VX[i]*=1-damp;VY[i]*=1-damp;OX[i]=X[i];OY[i]=Y[i];X[i]+=VX[i]*dt;Y[i]+=VY[i]*dt}
+ const aBase=lerp(.03,.45,back);
+ for(let it=0;it<2;it++){
+  // shape matching per cluster
+  DX.fill(0);DY.fill(0);CN.fill(0);
+  for(const c of cl){const m=c.m,L=m.length;let cx=0,cy=0;for(let k=0;k<L;k++){cx+=X[m[k]];cy+=Y[m[k]]}cx/=L;cy/=L;
+   let s=0,co=0;for(let k=0;k<L;k++){const px=X[m[k]]-cx,py=Y[m[k]]-cy;s+=c.qx[k]*py-c.qy[k]*px;co+=c.qx[k]*px+c.qy[k]*py}
+   const an=Math.atan2(s,co),cs=Math.cos(an),sn=Math.sin(an);
+   for(let k=0;k<L;k++){const i=m[k];DX[i]+=cx+cs*c.qx[k]-sn*c.qy[k]-X[i];DY[i]+=cy+sn*c.qx[k]+cs*c.qy[k]-Y[i];CN[i]++}}
+  for(let i=0;i<n;i++)if(CN[i]){const a=aBase*(1-soft*.92*FAT[i]);X[i]+=DX[i]/CN[i]*a;Y[i]+=DY[i]/CN[i]*a}
+  // springs keep the skin together
+  const ks=lerp(.08,.5,back);
+  for(let k=0;k<spr.length;k+=3){const i=spr[k],j=spr[k+1],r=spr[k+2];const dx=X[j]-X[i],dy=Y[j]-Y[i],d=Math.hypot(dx,dy)||1e-6;const f=(d-r)/d*.5*ks*(1-soft*.6*(FAT[i]+FAT[j])*.5);X[i]+=dx*f;Y[i]+=dy*f;X[j]-=dx*f;Y[j]-=dy*f}
+  // posture: the whole body is gently held in its standing shape
+  if(post>0){let cx=0,cy=0;for(let i=0;i<n;i++){cx+=X[i];cy+=Y[i]}cx/=n;cy/=n;
+   let s=0,co=0;for(let i=0;i<n;i++){const qx=RX[i]-B.rcx,qy=RY[i]-B.rcy,px=X[i]-cx,py=Y[i]-cy;s+=qx*py-qy*px;co+=qx*px+qy*py}
+   const an=Math.atan2(s,co)*(1-post),cs=Math.cos(an),sn=Math.sin(an),w=post*.06;
+   cx=lerp(cx,B.rcx,post*.35);cy=lerp(cy,B.rcy,post*.35); // a standing person keeps their footing
+   for(let i=0;i<n;i++){const qx=RX[i]-B.rcx,qy=RY[i]-B.rcy;X[i]+=(cx+cs*qx-sn*qy-X[i])*w;Y[i]+=(cy+sn*qx+cs*qy-Y[i])*w}}
+  hands();
+  // floor and walls
+  for(let i=0;i<n;i++){
+   if(Y[i]>FLOOR){Y[i]=FLOOR;X[i]=lerp(X[i],OX[i],.97)}
+   if(Y[i]<topY){Y[i]=topY}
+   if(X[i]<-halfW){X[i]=-halfW}else if(X[i]>halfW){X[i]=halfW}}
+ }
+ for(let i=0;i<n;i++){VX[i]=(X[i]-OX[i])/dt;VY[i]=(Y[i]-OY[i])/dt;const v=Math.hypot(VX[i],VY[i]);if(v>6000){VX[i]*=6000/v;VY[i]*=6000/v}}
+}
+
+/* ---------- hands (pointer and touch) ---------- */
+const P=new Map(); // pointerId -> {x,y,lx,ly,tool,sel:[i,w,ox,oy]}
+function hands(){
+ const {X,Y,n}=B;
+ for(const h of P.values()){
+  if(h.tool==='pinch'||h.tool==='grab'){const s=h.sel,k=h.tool==='grab'?.5:1;for(let j=0;j<s.length;j+=4){const i=s[j],w=s[j+1]*k;X[i]+=(h.x+s[j+2]-X[i])*w;Y[i]+=(h.y+s[j+3]-Y[i])*w}}
+  else if(h.tool==='poke'){const R=16;for(let i=0;i<n;i++){const dx=X[i]-h.x,dy=Y[i]-h.y,d=Math.hypot(dx,dy);if(d<R&&d>1e-4){X[i]=h.x+dx/d*R;Y[i]=h.y+dy/d*R}}}
+  else if(h.tool==='slap'){const mx=h.x-h.sx,my=h.y-h.sy,sp=Math.hypot(mx,my);if(sp>.5){const R=30;for(let i=0;i<n;i++){const d=Math.hypot(X[i]-h.x,Y[i]-h.y);if(d<R){const w=(1-d/R)*.5;X[i]+=mx*w;Y[i]+=my*w}}}}
+ }}
+function pick(h){
+ const {X,Y,n,part}=B;h.sel=[];
+ let best=-1,bd=1e9;for(let i=0;i<n;i++){const d=Math.hypot(X[i]-h.x,Y[i]-h.y);if(d<bd){bd=d;best=i}}
+ if(bd>40)return;
+ if(h.tool==='pinch'){const R=20;for(let i=0;i<n;i++){const d=Math.hypot(X[i]-X[best],Y[i]-Y[best]);if(d<R){const w=(1-d/R)**1.5;h.sel.push(i,w,X[i]-h.x,Y[i]-h.y)}}}
+ else if(h.tool==='grab'){const p=part[best];for(let i=0;i<n;i++)if(part[i]===p||B.kind!=='person'&&Math.hypot(X[i]-X[best],Y[i]-Y[best])<60)h.sel.push(i,1,X[i]-h.x,Y[i]-h.y)}
+}
+
+/* ---------- view ---------- */
+let W=0,H=0,dpr=1,scale=1,ox=0,oy=0;
+function size(){const r=st.getBoundingClientRect();W=r.width;H=r.height;dpr=Math.min(2,devicePixelRatio||1);
+ for(const c of[cv,ov]){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr)}
+ scale=Math.min((H-36)/455,W/250);ox=W/2;oy=H-18-FLOOR*scale;
+ halfW=(W/2-4)/scale;topY=-oy/scale;gl.viewport(0,0,cv.width,cv.height)}
+const toWorld=(cx,cy)=>{const r=st.getBoundingClientRect();return[(cx-r.left-ox)/scale,(cy-r.top-oy)/scale]};
+
+/* ---------- WebGL ---------- */
+const vs=`attribute vec2 p;attribute vec2 uv;uniform vec4 v;varying vec2 t;void main(){t=uv;vec2 s=vec2(p.x*v.x+v.y,p.y*v.x+v.z);gl_Position=vec4(s.x/v.w*2.0-1.0,1.0-s.y/${'H'}*2.0,0,1);}`;
+const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(o));return o};
+let prog,bufP,bufU,bufI,tex,uV,uH;
+function glInit(){
+ prog=gl.createProgram();
+ gl.attachShader(prog,sh(gl.VERTEX_SHADER,`attribute vec2 p;attribute vec2 uv;uniform vec4 v;uniform float h;varying vec2 t;void main(){t=uv;vec2 s=vec2(p.x*v.x+v.y,p.y*v.x+v.z);gl_Position=vec4(s.x/v.w*2.0-1.0,1.0-s.y/h*2.0,0,1);}`));
+ gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,`precision mediump float;varying vec2 t;uniform sampler2D tx;void main(){gl_FragColor=texture2D(tx,t);}`));
+ gl.linkProgram(prog);gl.useProgram(prog);
+ bufP=gl.createBuffer();bufU=gl.createBuffer();bufI=gl.createBuffer();tex=gl.createTexture();
+ uV=gl.getUniformLocation(prog,'v');uH=gl.getUniformLocation(prog,'h');
+ gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+}
+function upload(){
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,B.tex);
+ for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+ const uv=new Float32Array(B.n*2);for(let i=0;i<B.n;i++){const t=B.toUV(B.RX[i],B.RY[i]);uv[i*2]=t[0];uv[i*2+1]=t[1]}
+ gl.bindBuffer(gl.ARRAY_BUFFER,bufU);gl.bufferData(gl.ARRAY_BUFFER,uv,gl.STATIC_DRAW);
+ gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bufI);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(B.tri),gl.STATIC_DRAW);
+ B.pos=new Float32Array(B.n*2);
+}
+function render(){
+ gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+ const {X,Y,n,pos}=B;for(let i=0;i<n;i++){pos[i*2]=X[i];pos[i*2+1]=Y[i]}
+ gl.useProgram(prog);
+ gl.bindBuffer(gl.ARRAY_BUFFER,bufP);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.DYNAMIC_DRAW);
+ const lp=gl.getAttribLocation(prog,'p'),lu=gl.getAttribLocation(prog,'uv');
+ gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,2,gl.FLOAT,false,0,0);
+ gl.bindBuffer(gl.ARRAY_BUFFER,bufU);gl.enableVertexAttribArray(lu);gl.vertexAttribPointer(lu,2,gl.FLOAT,false,0,0);
+ gl.uniform4f(uV,scale*dpr,ox*dpr,oy*dpr,cv.width);gl.uniform1f(uH,cv.height);
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bufI);
+ gl.drawElements(gl.TRIANGLES,B.tri.length,gl.UNSIGNED_SHORT,0);
+ // overlay: floor, shadow, mesh, hands
+ oc.setTransform(dpr,0,0,dpr,0,0);oc.clearRect(0,0,W,H);
+ const fy=oy+FLOOR*scale;oc.fillStyle='#0d1013';oc.fillRect(0,fy,W,H-fy);oc.fillStyle='#39434d';oc.fillRect(0,fy,W,1.5);
+ let mn=1e9,mx=-1e9,low=-1e9;for(let i=0;i<n;i++){if(Y[i]>FLOOR-25){mn=Math.min(mn,X[i]);mx=Math.max(mx,X[i])}low=Math.max(low,Y[i])}
+ if(mx>mn){oc.fillStyle='rgba(0,0,0,.35)';oc.beginPath();oc.ellipse(ox+(mn+mx)/2*scale,fy+3,(mx-mn)/2*scale+12,6,0,0,7);oc.fill()}
+ if(showMesh){oc.strokeStyle='rgba(120,220,255,.35)';oc.lineWidth=.7;oc.beginPath();const s=B.spr;for(let k=0;k<s.length;k+=3){if(Math.abs(B.pts[s[k]].gx-B.pts[s[k+1]].gx)>1||Math.abs(B.pts[s[k]].gy-B.pts[s[k+1]].gy)>1)continue;oc.moveTo(ox+X[s[k]]*scale,oy+Y[s[k]]*scale);oc.lineTo(ox+X[s[k+1]]*scale,oy+Y[s[k+1]]*scale)}oc.stroke()}
+ for(const h of P.values()){oc.strokeStyle='rgba(255,154,92,.9)';oc.lineWidth=2;oc.beginPath();oc.arc(ox+h.x*scale,oy+h.y*scale,(h.tool==='poke'?16:h.tool==='slap'?30:10)*scale,0,7);oc.stroke()}
+}
+
+/* ---------- loop ---------- */
+let last=performance.now(),acc=0,fpsT=0,fpsN=0;
+function frame(t){
+ let dt=Math.min(.05,(t-last)/1000);last=t;if(slow)dt*=.2;
+ acc+=dt;const h=1/240;let k=0;
+ while(acc>=h&&k<8){step(h);acc-=h;k++}
+ if(k===8)acc=0;
+ for(const p of P.values()){p.sx=p.x;p.sy=p.y}
+ render();
+ fpsN++;if(t-fpsT>1000){$('stats').textContent=B.n+' points · '+B.spr.length/3+' springs · '+fpsN+' fps';fpsN=0;fpsT=t}
+ requestAnimationFrame(frame)}
+
+/* ---------- input ---------- */
+st.addEventListener('pointerdown',e=>{st.setPointerCapture(e.pointerId);const[x,y]=toWorld(e.clientX,e.clientY);const h={x,y,sx:x,sy:y,tool,sel:[]};pick(h);P.set(e.pointerId,h);st.classList.add('down')});
+st.addEventListener('pointermove',e=>{const h=P.get(e.pointerId);if(!h)return;const[x,y]=toWorld(e.clientX,e.clientY);h.x=x;h.y=y});
+const up=e=>{P.delete(e.pointerId);if(!P.size)st.classList.remove('down')};
+st.addEventListener('pointerup',up);st.addEventListener('pointercancel',up);
+
+/* ---------- controls ---------- */
+const sliders=['soft','back','wob','post','grav'];
+function showSet(){for(const s of sliders){$(s).value=set[s];$('v_'+s).textContent=set[s]}}
+for(const s of sliders)$(s).oninput=e=>{set[s]=+e.target.value;$('v_'+s).textContent=set[s]};
+const press=(row,b)=>row.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b))
+$('tools').onclick=e=>{const b=e.target.closest('button');if(!b)return;tool=b.dataset.tool;press($('tools'),b)};
+$('presets').onclick=e=>{const b=e.target.closest('button');if(!b)return;Object.assign(set,PRE[b.dataset.p]);showSet()};
+$('mesh').onclick=e=>{showMesh=!showMesh;e.target.setAttribute('aria-pressed',showMesh)};
+$('slow').onclick=e=>{slow=!slow;e.target.setAttribute('aria-pressed',slow)};
+$('reset').onclick=()=>reset();
+$('drop').onclick=()=>reset(140);
+$('bodies').onclick=e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.body==='picture'){$('file').click();return}
+ bodyKind='person';press($('bodies'),b);build('person')};
+$('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+ const u=URL.createObjectURL(f),im=new Image();
+ im.onload=()=>{try{build('picture',im);bodyKind='picture';press($('bodies'),$('bodies').children[1]);$('picnote').textContent='Picture loaded (only on this device). Tap Person to go back.'}catch(x){$('picnote').textContent='Could not use that picture: '+x.message}URL.revokeObjectURL(u)};
+ im.onerror=()=>{$('picnote').textContent='That file could not be read as a picture.';URL.revokeObjectURL(u)};im.src=u};
+
+if(!gl){$('stats').textContent='This browser has no WebGL, so the simulator cannot draw.';}
+else{glInit();showSet();new ResizeObserver(size).observe(st);size();build('person');requestAnimationFrame(frame)}
+}
+</script></body></html>
