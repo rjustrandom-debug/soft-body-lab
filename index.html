@@ -10,6 +10,7 @@ body{background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,system-ui
 #stage{flex:1;position:relative;touch-action:none;cursor:grab;background:radial-gradient(120% 80% at 50% 10%,#2a3440,#14181c 70%)}
 #stage.down{cursor:grabbing}
 canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+canvas[hidden]{display:none}
 #side{width:260px;flex:none;background:var(--panel);padding:14px;overflow:auto}
 h1{font-size:20px;margin:0 0 4px}
 .note{color:var(--dim);font-size:13px;margin:0 0 12px}
@@ -26,7 +27,7 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 0}
 @media(max-width:700px){body{flex-direction:column}#side{width:auto;max-height:40%;padding:10px 12px}h1{font-size:17px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<div id="stage"><canvas id="gl"></canvas><canvas id="ov"></canvas><div id="stats"></div></div>
+<div id="stage"><canvas id="gl"></canvas><canvas id="ov"></canvas><canvas id="g3" hidden></canvas><div id="stats"></div></div>
 <div id="side">
 <h1>Soft body lab</h1>
 <p class="note">A made-up jelly person. Pinch, grab, press or slap it and watch the soft tissue wobble and spring back. Scroll while holding to twist. Keys: Space pause, N nudge, R reset.</p>
@@ -35,8 +36,10 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 0}
 <div class="row" id="bodies">
  <button data-body="person" aria-pressed="true">Person</button>
  <button data-body="picture" aria-pressed="false">Picture…</button>
+ <button data-body="d3" aria-pressed="false" style="flex-basis:100%">Photo → real 3D…</button>
 </div>
 <input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif">
+<input type="file" id="file3" accept="image/png,image/jpeg,image/webp" style="display:none">
 <p class="note" id="picnote" style="margin-top:6px">Picture: a full-body photo becomes the jelly person, with joints; any other image becomes a jelly. It stays on this device and is never sent anywhere.</p>
 
 <div class="lbl">Hand</div>
@@ -80,7 +83,7 @@ const gl=cv.getContext('webgl',{premultipliedAlpha:true,antialias:true});
 
 /* ---------- settings ---------- */
 const PRE={
- human:{soft:55,back:55,wob:45,post:70,grav:100},
+ human:{soft:55,back:60,wob:28,post:70,grav:100},
  jelly:{soft:90,back:35,wob:85,post:55,grav:100},
  firm:{soft:15,back:85,wob:25,post:85,grav:100},
  ragdoll:{soft:50,back:55,wob:40,post:0,grav:100}};
@@ -165,6 +168,7 @@ function photoBody(img,det){
  const mid=(a,b)=>a&&b?[(a[0]+b[0])/2,(a[1]+b[1])/2]:null,ext=(a,b,t)=>a&&b?[b[0]+(b[0]-a[0])*t,b[1]+(b[1]-a[1])*t]:null,dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
  const sL=P[12],sR=P[11],hL=P[24],hR=P[23];
  if(!sL||!sR)throw Error('no shoulders found');
+ {const hmm=(hL&&hR)?[(hL[0]+hR[0])/2,(hL[1]+hR[1])/2]:null;if(hmm&&dist(sL,sR)<.42*Math.hypot(hmm[0]-(sL[0]+sR[0])/2,hmm[1]-(sL[1]+sR[1])/2)){window.SIDEON=1;throw Error('side-on')}}
  const sw=dist(sL,sR),sm=mid(sL,sR),hm=mid(hL,hR)||[sm[0],sm[1]+sw*1.4],head=P[0]||[sm[0],sm[1]-sw*.7];
  const at=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
  const cap=(a,b,r0,r1,fat,parent)=>a&&b?{a,b,r0,r1,fat,parent}:null;
@@ -201,9 +205,9 @@ function photoBody(img,det){
 let poser=null;
 async function findBody(canvas){
  if(!poser){
-  const v=await import('https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
-  const files=await v.FilesetResolver.forVisionTasks('https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm');
-  poser=await v.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task'},runningMode:'IMAGE',numPoses:1,outputSegmentationMasks:true});
+  const v=await import('https://unpkg.com/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs');
+  const files=await v.FilesetResolver.forVisionTasks('https://unpkg.com/@mediapipe/tasks-vision@0.10.21/wasm');
+  poser=await v.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',delegate:'CPU'},runningMode:'IMAGE',numPoses:1,outputSegmentationMasks:true});
  }
  const r=poser.detect(canvas);
  if(!r.landmarks||!r.landmarks.length||!r.segmentationMasks||!r.segmentationMasks.length)return null;
@@ -266,7 +270,7 @@ function build(kind,img,det){
  const n=pts.length;
  Object.assign(B,{kind,n,pts,spr,tri,clusters,
   X:new Float32Array(n),Y:new Float32Array(n),OX:new Float32Array(n),OY:new Float32Array(n),VX:new Float32Array(n),VY:new Float32Array(n),
-  RX:Float32Array.from(pts,q=>q.x),RY:Float32Array.from(pts,q=>q.y),FAT:Float32Array.from(pts,fatOf),
+  RIG:Float32Array.from(pts,q=>[0,7,10,13,16].includes(q.part)?1:0),RX:Float32Array.from(pts,q=>q.x),RY:Float32Array.from(pts,q=>q.y),FAT:Float32Array.from(pts,fatOf),
   DX:new Float32Array(n),DY:new Float32Array(n),CN:new Float32Array(n),
   part:Int16Array.from(pts,q=>q.part)});
  // cluster rest data
@@ -297,9 +301,9 @@ function reset(lift=0){const tip=lift?(Math.random()-.5)*.25:0;for(let i=0;i<B.n
 const lerp=(a,b,t)=>a+(b-a)*t;
 let halfW=200,topY=-400;
 function step(dt){
- const {n,X,Y,OX,OY,VX,VY,RX,RY,FAT,DX,DY,CN,cl,spr}=B;
+ const {n,X,Y,OX,OY,VX,VY,RX,RY,FAT,DX,DY,CN,cl,spr}=B,RIG=B.RIG||new Float32Array(n);
  const soft=set.soft/100,back=set.back/100,wob=set.wob/100,post=set.post/100,g=2200*set.grav/100;
- for(let i=0;i<n;i++){VY[i]+=g*dt;VX[i]*=.9997;VY[i]*=.9997;OX[i]=X[i];OY[i]=Y[i];X[i]+=VX[i]*dt;Y[i]+=VY[i]*dt}
+ for(let i=0;i<n;i++){VY[i]+=g*dt;const dmp=1-lerp(.009,.0006,wob);VX[i]*=dmp;VY[i]*=dmp;OX[i]=X[i];OY[i]=Y[i];X[i]+=VX[i]*dt;Y[i]+=VY[i]*dt}
  const aBase=lerp(.015,.22,back),kt=lerp(.04,.45,back),ka=.6,{T,TI,TQ,TA,TS}=B;
  for(let it=0;it<2;it++){
   // shape matching per cluster
@@ -308,13 +312,13 @@ function step(dt){
    let s=0,co=0;for(let k=0;k<L;k++){const px=X[m[k]]-cx,py=Y[m[k]]-cy;s+=c.qx[k]*py-c.qy[k]*px;co+=c.qx[k]*px+c.qy[k]*py}
    const an=Math.atan2(s,co),cs=Math.cos(an),sn=Math.sin(an);
    for(let k=0;k<L;k++){const i=m[k];DX[i]+=cx+cs*c.qx[k]-sn*c.qy[k]-X[i];DY[i]+=cy+sn*c.qx[k]+cs*c.qy[k]-Y[i];CN[i]++}}
-  for(let i=0;i<n;i++)if(CN[i]){const a=aBase*(1-soft*.92*FAT[i]);X[i]+=DX[i]/CN[i]*a;Y[i]+=DY[i]/CN[i]*a}
+  for(let i=0;i<n;i++)if(CN[i]){const a=Math.max(aBase*(1-soft*.92*FAT[i]),.85*RIG[i]);X[i]+=DX[i]/CN[i]*a;Y[i]+=DY[i]/CN[i]*a}
   // each small triangle: pulled toward its best-fit rotated rest shape (skin 3x stiffer than flesh), and keeps its area like near-incompressible jelly
   for(let t=0;t<T;t++){const a=TI[t*3],b=TI[t*3+1],c=TI[t*3+2],o=t*6;
    const cx=(X[a]+X[b]+X[c])/3,cy=(Y[a]+Y[b]+Y[c])/3,ax=X[a]-cx,ay=Y[a]-cy,bx=X[b]-cx,by=Y[b]-cy,qx=X[c]-cx,qy=Y[c]-cy;
    const s=TQ[o]*ay-TQ[o+1]*ax+TQ[o+2]*by-TQ[o+3]*bx+TQ[o+4]*qy-TQ[o+5]*qx,co=TQ[o]*ax+TQ[o+1]*ay+TQ[o+2]*bx+TQ[o+3]*by+TQ[o+4]*qx+TQ[o+5]*qy;
    const l=Math.hypot(s,co)||1,cs=co/l,sn=s/l;
-   let k=kt*(1-soft*.85*(FAT[a]+FAT[b]+FAT[c])/3);if(TS[t])k=Math.min(.9,k*3);
+   let k=kt*(1-soft*.85*(FAT[a]+FAT[b]+FAT[c])/3);if(TS[t])k=Math.min(.9,k*3);const rg=(RIG[a]+RIG[b]+RIG[c])/3;if(rg>0)k=Math.max(k,.92*rg);
    X[a]+=(cx+cs*TQ[o]-sn*TQ[o+1]-X[a])*k;Y[a]+=(cy+sn*TQ[o]+cs*TQ[o+1]-Y[a])*k;
    X[b]+=(cx+cs*TQ[o+2]-sn*TQ[o+3]-X[b])*k;Y[b]+=(cy+sn*TQ[o+2]+cs*TQ[o+3]-Y[b])*k;
    X[c]+=(cx+cs*TQ[o+4]-sn*TQ[o+5]-X[c])*k;Y[c]+=(cy+sn*TQ[o+4]+cs*TQ[o+5]-Y[c])*k;
@@ -447,6 +451,7 @@ function render(){
 /* ---------- loop ---------- */
 let last=performance.now(),acc=0,fpsT=0,fpsN=0;
 function frame(t){
+ if(window.MODE3D){last=t;requestAnimationFrame(frame);return}
  let dt=Math.min(.05,(t-last)/1000);last=t;if(slow)dt*=.25;if(paused)dt=0;
  acc+=dt;const h=1/240;let k=0;
  while(acc>=h&&k<8){step(h);acc-=h;k++}
@@ -481,17 +486,18 @@ $('nudge').onclick=()=>{const vx=(Math.random()-.5)*500,vy=-250-Math.random()*25
 addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const k=e.key.toLowerCase();if(k===' '){e.preventDefault();$('pause').click()}else if(k==='n')$('nudge').click();else if(k==='r')reset()});
 $('drop').onclick=()=>reset(140);
 $('bodies').onclick=e=>{const b=e.target.closest('button');if(!b)return;
- if(b.dataset.body==='picture'){$('file').click();return}
- bodyKind='person';press($('bodies'),b);build('person')};
-$('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+ if(b.dataset.body==='picture'){window.leave3D&&leave3D();$('file').click();return}
+ if(b.dataset.body==='d3'){$('file3').click();return}
+ window.leave3D&&leave3D();bodyKind='person';press($('bodies'),b);build('person')};
+$('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;window.leave3D&&leave3D();
  const u=URL.createObjectURL(f),im=new Image(),say=t=>$('picnote').textContent=t;
  im.onload=async()=>{URL.revokeObjectURL(u);
-  const k=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.round(im.naturalWidth*k);c.height=Math.round(im.naturalHeight*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  const k=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(4,Math.round(im.naturalWidth*k/4)*4);c.height=Math.max(4,Math.round(im.naturalHeight*k/4)*4);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
   let det=null;say('Finding the body in the picture… (the first time takes a few seconds)');
   try{det=await findBody(c)}catch(x){console.warn(x)}
   try{
    if(det){try{build('photo',c,det);bodyKind='photo';say('Your picture is now the jelly person, with joints. It stays on this device. Tap Person to go back.')}catch(x){console.warn(x);det=null}}
-   if(!det){build('picture',c);bodyKind='picture';say('No body found, so the whole picture is a jelly. A full-body photo, standing, works best.')}
+   if(!det){build('picture',c);bodyKind='picture';say(window.SIDEON?'This photo is side-on, so its joints can\u2019t be found reliably; it\u2019s a firm jelly instead. A front-facing, full-body photo works best (or try Photo \u2192 real 3D on the Mac).':'No body found, so the whole picture is a jelly. A full-body photo, standing, works best.');window.SIDEON=0}
    press($('bodies'),$('bodies').children[1]);
   }catch(x){say('Could not use that picture: '+x.message)}};
  im.onerror=()=>{$('picnote').textContent='That file could not be read as a picture.';URL.revokeObjectURL(u)};im.src=u};
@@ -499,4 +505,140 @@ $('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
 if(!gl){$('stats').textContent='This browser has no WebGL, so the simulator cannot draw.';}
 else{glInit();showSet();new ResizeObserver(size).observe(st);size();build('person');requestAnimationFrame(frame)}
 }
-</script></body></html>
+</script>
+<script>
+/* ---------- Real 3D mode: the photo is built into a 3D body by the helper on your own Mac ---------- */
+{
+const $=id=>document.getElementById(id),cv=$('g3'),st=$('stage'),say=t=>$('picnote').textContent=t;
+const HELPER=location.port==='8777'?'':'http://127.0.0.1:8777';
+let gl3=null,prog,bufs={},tex,M=null,raf=0;
+const cam={yaw:0,pitch:.08,dist:3.4,ty:0};
+function tool3(){const b=document.querySelector('#tools [aria-pressed=true]');return b?b.dataset.tool:'pinch'}
+function sl(id){return +$(id).value/100}
+
+window.leave3D=()=>{if(!window.MODE3D)return;window.MODE3D=false;cv.hidden=true;$('gl').hidden=$('ov').hidden=false;cancelAnimationFrame(raf)};
+function enter3D(){window.MODE3D=true;cv.hidden=false;$('gl').hidden=$('ov').hidden=true;
+ document.querySelectorAll('#bodies button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.body==='d3'))}
+
+$('file3').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+ say('Sending the photo to the helper on this Mac and building a 3D body… (about 30 seconds)');
+ let d;try{const r=await fetch(HELPER+'/make',{method:'POST',body:f});d=await r.json();if(d.error)throw new Error(d.error)}
+ catch(x){say(x.message&&!/fetch|network|load/i.test(x.message)?x.message:'The 3D helper on the Mac is not reachable. On the Mac it starts by itself; on a phone, open this page from the Mac\u2019s Wi-Fi address instead (see the note in the 3D helper).');return}
+ const im=new Image();im.onload=()=>{setup(d,im);enter3D();say('Real 3D body from your photo. Drag the body to press or pull it, drag the background to turn it, scroll or pinch to zoom. Tap Person to go back.');loop()};im.src=d.img};
+
+/* ---- mesh + physics ---- */
+function setup(d,im){
+ const P=new Float32Array(d.pos),n=P.length/3,I=new Uint32Array(d.idx);
+ let y0=1e9,y1=-1e9,cx=0,cz=0;for(let i=0;i<n;i++){y0=Math.min(y0,P[i*3+1]);y1=Math.max(y1,P[i*3+1]);cx+=P[i*3];cz+=P[i*3+2]}cx/=n;cz/=n;
+ const k=2/(y1-y0);for(let i=0;i<n;i++){P[i*3]=(P[i*3]-cx)*k;P[i*3+1]=(P[i*3+1]-y0)*k-1;P[i*3+2]=(P[i*3+2]-cz)*k}
+ const E=new Map();const add=(a,b)=>{const key=a<b?a*n+b:b*n+a;if(!E.has(key))E.set(key,a<b?[a,b]:[b,a])};
+ for(let t=0;t<I.length;t+=3){add(I[t],I[t+1]);add(I[t+1],I[t+2]);add(I[t+2],I[t])}
+ const EL=new Uint32Array(E.size*2),RL=new Float32Array(E.size);let j=0;
+ for(const[a,b]of E.values()){EL[j*2]=a;EL[j*2+1]=b;RL[j]=Math.hypot(P[a*3]-P[b*3],P[a*3+1]-P[b*3+1],P[a*3+2]-P[b*3+2]);j++}
+ const N=new Float32Array(n*3);normals(P,I,N);
+ const C=new Float32Array(n*3);for(let i=0;i<n*3;i++)C[i]=d.col[i]/255;
+ const fix=new Uint8Array(n);for(let i=0;i<n;i++)if(P[i*3+1]<-0.96)fix[i]=1;
+ const HB=new Float32Array(n);for(let i=0;i<n;i++)HB[i]=Math.max(0,Math.min(1,(P[i*3+1]-.66)/.06)); // the head: skull under the skin
+ M={n,HB,R:P.slice(),X:P.slice(),V:new Float32Array(n*3),I,EL,RL,N,RN:N.slice(),C,UV:new Float32Array(d.uv),fix,holds:new Map()};
+ glSetup(im)}
+function normals(X,I,N){N.fill(0);for(let t=0;t<I.length;t+=3){const a=I[t]*3,b=I[t+1]*3,c=I[t+2]*3;
+ const ux=X[b]-X[a],uy=X[b+1]-X[a+1],uz=X[b+2]-X[a+2],vx=X[c]-X[a],vy=X[c+1]-X[a+1],vz=X[c+2]-X[a+2];
+ const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;for(const q of[a,b,c]){N[q]+=nx;N[q+1]+=ny;N[q+2]+=nz}}
+ for(let i=0;i<N.length;i+=3){const l=Math.hypot(N[i],N[i+1],N[i+2])||1;N[i]/=l;N[i+1]/=l;N[i+2]/=l}}
+
+function step(h){const{n,R,X,V,EL,RL,fix}=M;
+ const kg=20+260*sl('back'),damp=6+30*(1-sl('wob')),stiff=.25+.55*(1-sl('soft')),HB=M.HB;
+ for(let i=0;i<n*3;i++){const b=HB[(i/3)|0];V[i]+=(R[i]-X[i])*kg*(1+8*b)*h;V[i]*=1-Math.min(.5,damp*(1+2*b)*h)}
+ const old=X.slice();for(let i=0;i<n*3;i++)X[i]+=V[i]*h;
+ for(const H of M.holds.values())applyHold(H);
+ for(let it=0;it<3;it++)for(let e=0;e<RL.length;e++){const a=EL[e*2]*3,b=EL[e*2+1]*3;
+  const dx=X[b]-X[a],dy=X[b+1]-X[a+1],dz=X[b+2]-X[a+2],l=Math.hypot(dx,dy,dz)||1e-9,c=(l-RL[e])/l*.5*stiff;
+  X[a]+=dx*c;X[a+1]+=dy*c;X[a+2]+=dz*c;X[b]-=dx*c;X[b+1]-=dy*c;X[b+2]-=dz*c}
+ for(const H of M.holds.values())applyHold(H);
+ for(let i=0;i<n;i++)if(fix[i])for(let q=0;q<3;q++)X[i*3+q]=R[i*3+q];
+ for(let i=0;i<n*3;i++)V[i]=(X[i]-old[i])/h+V[i]*0}
+function applyHold(H){const X=M.X;H.t=Math.min(1,H.t+.004);
+ for(let k=0;k<H.sel.length;k+=2){const i=H.sel[k],w=H.sel[k+1],o=H.o[k/2];
+  let tx,ty,tz;
+  if(H.tool==='poke'){const dep=.11*Math.min(1,H.t*4)*w;tx=o[0]-H.n[0]*dep;ty=o[1]-H.n[1]*dep;tz=o[2]-H.n[2]*dep}
+  else{tx=o[0]+H.d[0]*w;ty=o[1]+H.d[1]*w;tz=o[2]+H.d[2]*w}
+  const s=Math.min(1,w*1.6)*(1-.85*M.HB[i]);X[i*3]+=(tx-X[i*3])*s;X[i*3+1]+=(ty-X[i*3+1])*s;X[i*3+2]+=(tz-X[i*3+2])*s}}
+
+/* ---- camera + picking ---- */
+function camBasis(){const cy=Math.cos(cam.yaw),sy=Math.sin(cam.yaw),cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
+ const eye=[sy*cp*cam.dist,cam.ty+sp*cam.dist,cy*cp*cam.dist],f=[-sy*cp,-sp,-cy*cp];
+ const r=[Math.cos(cam.yaw),0,-Math.sin(cam.yaw)],u=[f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]];return{eye,f,r,u:u.map(x=>-x)}}
+const FOV=.75;
+function ray(px,py){const b=cv.getBoundingClientRect(),a=b.width/b.height,t=Math.tan(FOV/2);
+ const x=((px-b.left)/b.width*2-1)*t*a,y=(1-(py-b.top)/b.height*2)*t,B=camBasis();
+ const d=[B.f[0]+B.r[0]*x+B.u[0]*y,B.f[1]+B.r[1]*x+B.u[1]*y,B.f[2]+B.r[2]*x+B.u[2]*y],l=Math.hypot(...d);return{o:B.eye,d:d.map(v=>v/l),B}}
+function hit(rr){const{X,I}=M;let best=1e9,bt=-1;const[o0,o1,o2]=rr.o,[d0,d1,d2]=rr.d;
+ for(let t=0;t<I.length;t+=3){const a=I[t]*3,b=I[t+1]*3,c=I[t+2]*3;
+  const e1x=X[b]-X[a],e1y=X[b+1]-X[a+1],e1z=X[b+2]-X[a+2],e2x=X[c]-X[a],e2y=X[c+1]-X[a+1],e2z=X[c+2]-X[a+2];
+  const px=d1*e2z-d2*e2y,py=d2*e2x-d0*e2z,pz=d0*e2y-d1*e2x,det=e1x*px+e1y*py+e1z*pz;if(Math.abs(det)<1e-12)continue;
+  const iv=1/det,tx=o0-X[a],ty=o1-X[a+1],tz=o2-X[a+2],u=(tx*px+ty*py+tz*pz)*iv;if(u<0||u>1)continue;
+  const qx=ty*e1z-tz*e1y,qy=tz*e1x-tx*e1z,qz=tx*e1y-ty*e1x,v=(d0*qx+d1*qy+d2*qz)*iv;if(v<0||u+v>1)continue;
+  const dd=(e2x*qx+e2y*qy+e2z*qz)*iv;if(dd>0&&dd<best){best=dd;bt=t}}
+ return bt<0?null:{t:best,p:[o0+d0*best,o1+d1*best,o2+d2*best],tri:bt}}
+
+const ptrs=new Map();let pinchD=0;
+cv.addEventListener('pointerdown',e=>{e.stopPropagation();try{cv.setPointerCapture(e.pointerId)}catch(_){}if(!M)return;
+ const rr=ray(e.clientX,e.clientY),h=hit(rr),tl=tool3();const P={x:e.clientX,y:e.clientY,orbit:!h};ptrs.set(e.pointerId,P);
+ if(ptrs.size===2){for(const[id,q]of ptrs){M.holds.delete(id);q.orbit=true}const[a,b]=[...ptrs.values()];pinchD=Math.hypot(a.x-b.x,a.y-b.y);return}
+ if(!h)return;
+ const R=tl==='slap'?.32:tl==='poke'?.16:.2,{X,n,N}=M,sel=[],o=[];
+ const t=h.tri,nn=[0,0,0];for(let q=0;q<3;q++){const i=M.I[t+q]*3;nn[0]+=N[i];nn[1]+=N[i+1];nn[2]+=N[i+2]}const nl=Math.hypot(...nn)||1;
+ for(let i=0;i<n;i++){const dx=X[i*3]-h.p[0],dy=X[i*3+1]-h.p[1],dz=X[i*3+2]-h.p[2],d=Math.hypot(dx,dy,dz);if(d<R){const w=(1-(d/R)**2)**2;
+  if(nn[0]*N[i*3]+nn[1]*N[i*3+1]+nn[2]*N[i*3+2]<0)continue;sel.push(i,w);o.push([X[i*3],X[i*3+1],X[i*3+2]])}}
+ if(tl==='slap'){for(let k=0;k<sel.length;k+=2){const i=sel[k]*3,w=sel[k+1]*4;M.V[i]-=nn[0]/nl*w;M.V[i+1]-=nn[1]/nl*w;M.V[i+2]-=nn[2]/nl*w}return}
+ M.holds.set(e.pointerId,{tool:tl==='poke'?'poke':'pull',sel,o,n:nn.map(v=>v/nl),d:[0,0,0],t:0,depth:h.t,B:rr.B,x0:e.clientX,y0:e.clientY})});
+cv.addEventListener('pointermove',e=>{e.stopPropagation();const P=ptrs.get(e.pointerId);if(!P||!M)return;
+ const dx=e.clientX-P.x,dy=e.clientY-P.y;P.x=e.clientX;P.y=e.clientY;
+ if(ptrs.size===2){const[a,b]=[...ptrs.values()],d=Math.hypot(a.x-b.x,a.y-b.y);if(pinchD)cam.dist=Math.max(.9,Math.min(6,cam.dist*pinchD/d));pinchD=d;return}
+ const H=M.holds.get(e.pointerId);
+ if(H){const b=cv.getBoundingClientRect(),s=H.depth*2*Math.tan(FOV/2)/b.height,mx=(e.clientX-H.x0)*s,my=-(e.clientY-H.y0)*s;
+  const lim=.35,L=Math.hypot(mx,my),k=L>lim?lim/L:1;H.d=[0,1,2].map(q=>(H.B.r[q]*mx+H.B.u[q]*my)*k);return}
+ if(P.orbit){cam.yaw-=dx*.008;cam.pitch=Math.max(-.6,Math.min(.9,cam.pitch+dy*.006))}});
+const up3=e=>{e.stopPropagation();ptrs.delete(e.pointerId);M&&M.holds.delete(e.pointerId);if(ptrs.size<2)pinchD=0};
+cv.addEventListener('pointerup',up3);cv.addEventListener('pointercancel',up3);
+cv.addEventListener('wheel',e=>{e.preventDefault();cam.dist=Math.max(.9,Math.min(6,cam.dist*Math.exp(e.deltaY*.0015)))},{passive:false});
+
+/* ---- drawing ---- */
+const VS=`attribute vec3 p,nr,c;attribute vec2 uv;attribute float fz;uniform mat4 m;varying vec3 vn,vc,vp;varying vec2 vu;varying float vf;
+void main(){vn=nr;vc=c;vu=uv;vf=fz;vp=p;gl_Position=m*vec4(p,1.);}`;
+const FS=`precision highp float;varying vec3 vn,vc,vp;varying vec2 vu;varying float vf;uniform sampler2D tx;uniform vec3 eye;uniform float lit;
+void main(){vec4 t=texture2D(tx,vec2(vu.x,1.-vu.y));float f=clamp(vf*3.2-1.4,0.,1.)*t.a;vec3 base=mix(vc*1.15,t.rgb,f);
+vec3 n=normalize(vn);vec3 L=normalize(vec3(-.5,.7,.8)),V=normalize(eye-vp);float d=max(dot(n,L),0.);float w=max(dot(n,L)*.5+.5,0.);
+vec3 sss=vec3(1.,.55,.45)*pow(1.-max(dot(n,V),0.),3.)*.18;float sp=pow(max(dot(n,normalize(L+V)),0.),40.)*.22;
+vec3 col=base*(.28+.62*d+.25*w)+sss*base+vec3(sp);gl_FragColor=vec4(mix(base,col,lit),1.);}`;
+function glSetup(im){if(!gl3){gl3=cv.getContext('webgl',{antialias:true});if(!gl3)return;gl3.getExtension('OES_element_index_uint');
+ const sh=(t,s)=>{const o=gl3.createShader(t);gl3.shaderSource(o,s);gl3.compileShader(o);if(!gl3.getShaderParameter(o,gl3.COMPILE_STATUS))console.warn(gl3.getShaderInfoLog(o));return o};
+ prog=gl3.createProgram();gl3.attachShader(prog,sh(gl3.VERTEX_SHADER,VS));gl3.attachShader(prog,sh(gl3.FRAGMENT_SHADER,FS));gl3.linkProgram(prog)}
+ const g=gl3;const mk=(data,el)=>{const b=g.createBuffer();g.bindBuffer(el?g.ELEMENT_ARRAY_BUFFER:g.ARRAY_BUFFER,b);g.bufferData(el?g.ELEMENT_ARRAY_BUFFER:g.ARRAY_BUFFER,data,el?g.STATIC_DRAW:g.DYNAMIC_DRAW);return b};
+ const FZ=new Float32Array(M.n);for(let i=0;i<M.n;i++)FZ[i]=M.RN[i*3+2];
+ bufs={p:mk(M.X),nr:mk(M.N),c:mk(M.C),uv:mk(M.UV),fz:mk(FZ),i:mk(M.I,true)};
+ tex=g.createTexture();g.bindTexture(g.TEXTURE_2D,tex);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,im);
+ g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE)}
+function mat(){const b=cv.getBoundingClientRect(),a=b.width/b.height,f=1/Math.tan(FOV/2),nr=.05,fr=50,B=camBasis(),e=B.eye;
+ const P=[f/a,0,0,0,0,f,0,0,0,0,(fr+nr)/(nr-fr),-1,0,0,2*fr*nr/(nr-fr),0];
+ const z=B.f.map(v=>-v),x=B.r,y=B.u,Vw=[x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-(x[0]*e[0]+x[1]*e[1]+x[2]*e[2]),-(y[0]*e[0]+y[1]*e[1]+y[2]*e[2]),-(z[0]*e[0]+z[1]*e[1]+z[2]*e[2]),1];
+ const o=new Float32Array(16);for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=P[k*4+j]*Vw[i*4+k];o[i*4+j]=s}return{m:o,e}}
+let last3=0,fT=0,fN=0;
+function loop(t=performance.now()){if(!window.MODE3D)return;raf=requestAnimationFrame(loop);
+ let dt=Math.min(.033,(t-last3)/1000||.016);last3=t;if($('pause').getAttribute('aria-pressed')==='true')dt=0;if($('slow').getAttribute('aria-pressed')==='true')dt*=.25;
+ const hs=1/240;for(let s=0;s<Math.round(dt/hs);s++)step(hs);
+ normals(M.X,M.I,M.N);const g=gl3,dpr=Math.min(2,devicePixelRatio||1),b=cv.getBoundingClientRect();
+ if(cv.width!==Math.round(b.width*dpr)){cv.width=Math.round(b.width*dpr);cv.height=Math.round(b.height*dpr)}
+ g.viewport(0,0,cv.width,cv.height);g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.enable(g.DEPTH_TEST);g.useProgram(prog);
+ const at=(nm,b,sz,data)=>{const l=g.getAttribLocation(prog,nm);g.bindBuffer(g.ARRAY_BUFFER,b);if(data)g.bufferSubData(g.ARRAY_BUFFER,0,data);g.enableVertexAttribArray(l);g.vertexAttribPointer(l,sz,g.FLOAT,false,0,0)};
+ at('p',bufs.p,3,M.X);at('nr',bufs.nr,3,M.N);at('c',bufs.c,3);at('uv',bufs.uv,2);at('fz',bufs.fz,1);
+ const{m,e}=mat();g.uniformMatrix4fv(g.getUniformLocation(prog,'m'),false,m);g.uniform3fv(g.getUniformLocation(prog,'eye'),e);
+ g.uniform1f(g.getUniformLocation(prog,'lit'),$('lit').getAttribute('aria-pressed')==='true'?1:0);
+ g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,tex);g.uniform1i(g.getUniformLocation(prog,'tx'),0);
+ g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,bufs.i);g.drawElements(g.TRIANGLES,M.I.length,g.UNSIGNED_INT,0);
+ fN++;if(t-fT>500){$('stats').textContent='Real 3D · '+M.n+' points · '+Math.round(fN*1000/(t-fT))+' fps';fN=0;fT=t}}
+$('reset').addEventListener('click',()=>{if(window.MODE3D&&M){M.X.set(M.R);M.V.fill(0);cam.yaw=0;cam.pitch=.08;cam.dist=3.4}});
+$('nudge').addEventListener('click',()=>{if(window.MODE3D&&M){const k=(Math.random()-.5)*3;for(let i=0;i<M.n;i++)M.V[i*3]+=k*(M.R[i*3+1]+1)}});
+}
+</script>
+</body></html>
