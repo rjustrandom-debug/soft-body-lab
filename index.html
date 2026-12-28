@@ -196,9 +196,11 @@ function photoBody(img,det){
  const maskAt=(x,y)=>{const u=Math.floor((x-x0)/w*mw),v=Math.floor((y-y0)/h*mh);return u<0||v<0||u>=mw||v>=mh?0:m[v*mw+u]};
  const inside=(x,y)=>{let s=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)s+=maskAt(x+dx*SP*.5,y+dy*SP*.5)>.5;return s>=2};
  // the photo with its background cut away
- const tex=document.createElement('canvas');tex.width=W0;tex.height=H0;const g=tex.getContext('2d');g.drawImage(img,0,0);
- const id=g.getImageData(0,0,W0,H0),d=id.data;
- for(let y=0;y<H0;y++)for(let x=0;x<W0;x++){const a=m[Math.floor(y*mh/H0)*mw+Math.floor(x*mw/W0)];d[(y*W0+x)*4+3]=Math.max(0,Math.min(255,(a-.3)*2.5*255))}
+ const src=img.hi||img,kq=Math.min(2048/Math.max(src.naturalWidth||src.width,src.naturalHeight||src.height),(src.naturalWidth||src.width)/W0),TW=Math.round(W0*Math.max(1,kq)),TH=Math.round(H0*Math.max(1,kq));
+ const tex=document.createElement('canvas');tex.width=TW;tex.height=TH;const g=tex.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(src,0,0,TW,TH);
+ const id=g.getImageData(0,0,TW,TH),d=id.data;
+ const mb=(fx,fy)=>{fx=Math.max(0,Math.min(mw-1.001,fx));fy=Math.max(0,Math.min(mh-1.001,fy));const x0=fx|0,y0=fy|0,ax=fx-x0,ay=fy-y0,i=y0*mw+x0;return m[i]*(1-ax)*(1-ay)+m[i+1]*ax*(1-ay)+m[i+mw]*(1-ax)*ay+m[i+mw+1]*ax*ay};
+ for(let y=0;y<TH;y++)for(let x=0;x<TW;x++){const a=mb((x+.5)*mw/TW-.5,(y+.5)*mh/TH-.5);d[(y*TW+x)*4+3]=Math.max(0,Math.min(255,(a-.25)*2.2*255))}
  g.putImageData(id,0,0);
  return{box,parts,inside,tex,toUV:(x,y)=>[(x-x0)/w,(y-y0)/h]};
 }
@@ -264,11 +266,16 @@ function build(kind,img,det){
   else if(b!==undefined&&c!==undefined)t(a,b,c);
   else if(b!==undefined&&d!==undefined)t(a,b,d);
   else if(c!==undefined&&d!==undefined)t(a,d,c)});
+ // seams: where two unjoined parts touch (thigh by thigh, arm on chest) fill the gap so no black crack shows; drawn only while the parts stay together
+ const seam=[];
+ pts.forEach((q,i)=>{const a=i,b=at(q.gx+1,q.gy),c=at(q.gx,q.gy+1),d=at(q.gx+1,q.gy+1);
+  const sm=(p,r,s2)=>{if(p!==undefined&&r!==undefined&&s2!==undefined&&!(ok(p,r)&&ok(r,s2)&&ok(p,s2)))seam.push(p,r,s2)};
+  if(b!==undefined&&c!==undefined&&d!==undefined){sm(a,b,d);sm(a,d,c)}else if(b!==undefined&&c!==undefined)sm(a,b,c);else if(b!==undefined&&d!==undefined)sm(a,b,d);else if(c!==undefined&&d!==undefined)sm(a,d,c)});
  {// a cell missing its top-left corner
   const seen=new Set(tri.map((v,k)=>k%3===0?tri.slice(k,k+3).sort().join():null));
   pts.forEach(q=>{const b=at(q.gx,q.gy),c=at(q.gx-1,q.gy),d=at(q.gx,q.gy-1),e=at(q.gx-1,q.gy-1);if(e===undefined&&c!==undefined&&d!==undefined&&ok(b,c)&&ok(b,d)&&ok(c,d)){const s=[d,c,b].sort().join();if(!seen.has(s))tri.push(d,c,b)}})}
  const n=pts.length;
- Object.assign(B,{kind,n,pts,spr,tri,clusters,
+ Object.assign(B,{kind,n,pts,spr,tri,seam,clusters,
   X:new Float32Array(n),Y:new Float32Array(n),OX:new Float32Array(n),OY:new Float32Array(n),VX:new Float32Array(n),VY:new Float32Array(n),
   RIG:Float32Array.from(pts,q=>[0,7,10,13,16].includes(q.part)?1:0),RX:Float32Array.from(pts,q=>q.x),RY:Float32Array.from(pts,q=>q.y),FAT:Float32Array.from(pts,fatOf),
   DX:new Float32Array(n),DY:new Float32Array(n),CN:new Float32Array(n),
@@ -304,7 +311,7 @@ let halfW=200,topY=-400;
 function step(dt){
  const {n,X,Y,OX,OY,VX,VY,RX,RY,FAT,DX,DY,CN,cl,spr}=B,RIG=B.RIG||new Float32Array(n);
  const soft=set.soft/100,back=set.back/100,wob=set.wob/100,post=set.post/100,g=2200*set.grav/100;
- for(let i=0;i<n;i++){VY[i]+=g*dt;const dmp=1-lerp(.009,.0006,wob);VX[i]*=dmp;VY[i]*=dmp;OX[i]=X[i];OY[i]=Y[i];X[i]+=VX[i]*dt;Y[i]+=VY[i]*dt}
+ for(let i=0;i<n;i++){VY[i]+=g*dt;const dmp=1-lerp(.005,.0004,wob);VX[i]*=dmp;VY[i]*=dmp;OX[i]=X[i];OY[i]=Y[i];X[i]+=VX[i]*dt;Y[i]+=VY[i]*dt}
  const aBase=lerp(.015,.22,back),kt=lerp(.04,.45,back),ka=.6,{T,TI,TQ,TA,TS}=B;
  for(let it=0;it<2;it++){
   // shape matching per cluster
@@ -418,7 +425,7 @@ function upload(){
  for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
  const uv=new Float32Array(B.n*2);for(let i=0;i<B.n;i++){const t=B.toUV(B.RX[i],B.RY[i]);uv[i*2]=t[0];uv[i*2+1]=t[1]}
  gl.bindBuffer(gl.ARRAY_BUFFER,bufU);gl.bufferData(gl.ARRAY_BUFFER,uv,gl.STATIC_DRAW);
- gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bufI);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(B.tri),gl.STATIC_DRAW);
+ B.IDX=new Uint16Array(B.tri.length+(B.seam?B.seam.length:0));B.IDX.set(B.tri,(B.seam?B.seam.length:0));
  B.pos=new Float32Array(B.n*2);B.nbuf=null;
 }
 function render(){
@@ -443,8 +450,15 @@ function render(){
  gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,2,gl.FLOAT,false,0,0);
  gl.bindBuffer(gl.ARRAY_BUFFER,bufU);gl.enableVertexAttribArray(lu);gl.vertexAttribPointer(lu,2,gl.FLOAT,false,0,0);
  gl.uniform4f(uV,scale*dpr,ox*dpr,oy*dpr,cv.width);gl.uniform1f(uH,cv.height);
- gl.bindTexture(gl.TEXTURE_2D,tex);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bufI);
- gl.drawElements(gl.TRIANGLES,B.tri.length,gl.UNSIGNED_SHORT,0);
+ // seams first (underneath), kept only while their corners are still close to where they started
+ let ns=0;const SM=B.seam||[],RX=B.RX,RY=B.RY,IDX=B.IDX,st=SM.length-0;let w0=0;
+ const sk=[];for(let k=0;k<SM.length;k+=3){const a=SM[k],b=SM[k+1],c=SM[k+2];let okk=true;
+  for(const[p,r]of[[a,b],[b,c],[a,c]]){const L0=Math.hypot(RX[p]-RX[r],RY[p]-RY[r])||1,L=Math.hypot(X[p]-X[r],Y[p]-Y[r]);if(L>L0*1.45+1.5){okk=false;break}}
+  if(okk){IDX[ns++]=a;IDX[ns++]=b;IDX[ns++]=c}}
+ IDX.copyWithin(ns,SM.length,SM.length+B.tri.length);
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bufI);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,IDX.subarray(0,ns+B.tri.length),gl.DYNAMIC_DRAW);
+ gl.drawElements(gl.TRIANGLES,ns+B.tri.length,gl.UNSIGNED_SHORT,0);
+ IDX.set(B.tri,SM.length);
  // overlay: floor, shadow, mesh, hands
  oc.setTransform(dpr,0,0,dpr,0,0);oc.clearRect(0,0,W,H);
  const fy=oy+FLOOR*scale;oc.fillStyle='#0d1013';oc.fillRect(0,fy,W,H-fy);oc.fillStyle='#39434d';oc.fillRect(0,fy,W,1.5);
@@ -498,7 +512,7 @@ $('bodies').onclick=e=>{const b=e.target.closest('button');if(!b)return;
 $('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;window.leave3D&&leave3D();
  const u=URL.createObjectURL(f),im=new Image(),say=t=>$('picnote').textContent=t;
  im.onload=async()=>{URL.revokeObjectURL(u);
-  const k=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(4,Math.round(im.naturalWidth*k/4)*4);c.height=Math.max(4,Math.round(im.naturalHeight*k/4)*4);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  const k=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');c.width=Math.max(4,Math.round(im.naturalWidth*k/4)*4);c.height=Math.max(4,Math.round(im.naturalHeight*k/4)*4);c.getContext('2d').drawImage(im,0,0,c.width,c.height);c.hi=im;
   let det=null;say('Finding the body in the picture… (the first time takes a few seconds)');
   try{det=await findBody(c)}catch(x){console.warn(x)}
   try{
