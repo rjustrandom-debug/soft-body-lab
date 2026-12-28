@@ -29,7 +29,7 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 0}
 <div id="stage"><canvas id="gl"></canvas><canvas id="ov"></canvas><div id="stats"></div></div>
 <div id="side">
 <h1>Soft body lab</h1>
-<p class="note">A made-up jelly person. Pinch, grab, poke or slap it and watch the soft tissue wobble and spring back. Scroll while holding to twist. Keys: Space pause, N nudge, R reset.</p>
+<p class="note">A made-up jelly person. Pinch, grab, press or slap it and watch the soft tissue wobble and spring back. Scroll while holding to twist. Keys: Space pause, N nudge, R reset.</p>
 
 <div class="lbl">Body</div>
 <div class="row" id="bodies">
@@ -43,7 +43,7 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 0}
 <div class="row" id="tools">
  <button data-tool="pinch" aria-pressed="true">Pinch</button>
  <button data-tool="grab" aria-pressed="false">Grab limb</button>
- <button data-tool="poke" aria-pressed="false">Poke</button>
+ <button data-tool="poke" aria-pressed="false">Press</button>
  <button data-tool="slap" aria-pressed="false">Slap</button>
 </div>
 
@@ -62,6 +62,7 @@ input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0 0}
 <label class="s">Gravity <b id="v_grav"></b><input type="range" id="grav" min="0" max="100"></label>
 
 <div class="row" style="margin-top:10px">
+ <button id="lit" aria-pressed="true">3D light</button>
  <button id="mesh" aria-pressed="false">Mesh</button>
  <button id="slow" aria-pressed="false">¼ speed</button>
  <button id="pause" aria-pressed="false">Pause</button>
@@ -84,7 +85,7 @@ const PRE={
  firm:{soft:15,back:85,wob:25,post:85,grav:100},
  ragdoll:{soft:50,back:55,wob:40,post:0,grav:100}};
 const set={...PRE.human};
-let tool='pinch',showMesh=false,slow=false,paused=false,bodyKind='person';
+let tool='pinch',showMesh=false,slow=false,paused=false,lighting=true,bodyKind='person';
 
 /* ---------- the made-up person: tapered capsules in body units (≈230 units per metre) ---------- */
 const FLOOR=203;
@@ -278,6 +279,14 @@ function build(kind,img,det){
   v.forEach((i,k)=>{B.TQ[t*6+k*2]=B.RX[i]-cx;B.TQ[t*6+k*2+1]=B.RY[i]-cy});
   const[a,b,c]=v;B.TA[t]=.5*((B.RX[b]-B.RX[a])*(B.RY[c]-B.RY[a])-(B.RY[b]-B.RY[a])*(B.RX[c]-B.RX[a]));B.A0+=B.TA[t];
   B.TS[t]=deg[a]<4||deg[b]<4||deg[c]<4?1:0}
+ // 3D look: each point gets a thickness, rounded like flesh (thin at the outline, thickest deep inside)
+ {const nb=Array.from({length:n},()=>[]);for(let k=0;k<B.E.length;k+=2){nb[B.E[k]].push(B.E[k+1]);nb[B.E[k+1]].push(B.E[k])}
+  const dist=new Float32Array(n).fill(1e9),qu=[];for(let i=0;i<n;i++)if(deg[i]<4){dist[i]=0;qu.push(i)}
+  for(let h=0;h<qu.length;h++){const i=qu[h];for(const j of nb[i])if(dist[j]>dist[i]+1){dist[j]=dist[i]+1;qu.push(j)}}
+  const Dm=kind==='picture'?10:6,Tk=Dm*SP*.9;
+  B.H0=Float32Array.from(dist,d=>{const u=Math.min(1,(d+.5)/Dm);return Tk*Math.sqrt(1-(1-u)*(1-u))});
+  B.NB=nb;B.VA0=new Float32Array(n);for(let t=0;t<T;t++){const a=Math.abs(B.TA[t])/3;B.VA0[tri[t*3]]+=a;B.VA0[tri[t*3+1]]+=a;B.VA0[tri[t*3+2]]+=a}
+  B.DZ=new Float32Array(n);B.DV=new Float32Array(n);B.HT=new Float32Array(n);B.VA=new Float32Array(n);B.NRM=new Float32Array(n*3)}
  let maxGy=0;for(const q of pts)maxGy=Math.max(maxGy,q.gy);
  B.PIN=Uint8Array.from(pts,q=>kind==='picture'&&q.gy>=maxGy-1?1:0); // bottom two rows of a picture stay put
  reset();upload();
@@ -335,6 +344,11 @@ function step(dt){
  // damping only on relative speed along the mesh edges: the wobble dies away but falling and tumbling stay free
  const cd=lerp(.45,.015,wob),E=B.E;
  for(let k=0;k<E.length;k+=2){const i=E[k],j=E[k+1],dx=X[j]-X[i],dy=Y[j]-Y[i],d=Math.hypot(dx,dy)||1,nx=dx/d,ny=dy/d,f=((VX[j]-VX[i])*nx+(VY[j]-VY[i])*ny)*.5*cd;VX[i]+=nx*f;VY[i]+=ny*f;VX[j]-=nx*f;VY[j]-=ny*f}
+ // dents in the surface (depth): spring back, spread to the neighbours like a ripple, and wobble
+ const{DZ,DV,NB}=B,kd=lerp(150,1400,back),cz=lerp(30,4,wob),kl=lerp(2600,1200,soft);
+ for(let i=0;i<n;i++){let lap=0;const nb=NB[i];for(let j=0;j<nb.length;j++)lap+=DZ[nb[j]]-DZ[i];DV[i]+=(-kd*(1-soft*.5*FAT[i])*DZ[i]-cz*DV[i]+kl*lap)*dt}
+ for(let i=0;i<n;i++)DZ[i]+=DV[i]*dt;
+ handsDepth();
 }
 
 /* ---------- hands (pointer and touch) ---------- */
@@ -345,8 +359,15 @@ function hands(){
   if(h.tool==='pinch'||h.tool==='grab'){// soft attachment with a bounded reach
    let tx=h.x,ty=h.y;const ddx=h.x-h.x0,ddy=h.y-h.y0,dd=Math.hypot(ddx,ddy),R=h.tool==='grab'?400:120;if(dd>R){tx=h.x0+ddx/dd*R;ty=h.y0+ddy/dd*R}
    const s=h.sel,k=h.tool==='grab'?.5:.8;for(let j=0;j<s.length;j+=4){const i=s[j],w=s[j+1]*k;X[i]+=(tx+s[j+2]-X[i])*w;Y[i]+=(ty+s[j+3]-Y[i])*w}}
-  else if(h.tool==='poke'){const R=16;for(let i=0;i<n;i++){const dx=X[i]-h.x,dy=Y[i]-h.y,d=Math.hypot(dx,dy);if(d<R&&d>1e-4){X[i]=h.x+dx/d*R;Y[i]=h.y+dy/d*R}}}
+  else if(h.tool==='poke'){const R=24;for(let i=0;i<n;i++){const dx=X[i]-h.x,dy=Y[i]-h.y,d=Math.hypot(dx,dy);if(d<R&&d>1e-4){const w=(1-d/R)*.12;X[i]+=dx*w;Y[i]+=dy*w}}} // flesh squeezes aside a little; the dent itself is in handsDepth
   else if(h.tool==='slap'){const mx=h.x-h.sx,my=h.y-h.sy,sp=Math.hypot(mx,my);if(sp>.5){const R=30;for(let i=0;i<n;i++){const d=Math.hypot(X[i]-h.x,Y[i]-h.y);if(d<R){const w=(1-d/R)*.5;X[i]+=mx*w;Y[i]+=my*w}}}}
+ }}
+function handsDepth(){
+ const{X,Y,n,DZ,DV,H0}=B;
+ for(const h of P.values()){
+  if(h.tool==='poke'){const R=24;for(let i=0;i<n;i++){const d=Math.hypot(X[i]-h.x,Y[i]-h.y);if(d<R){const u=1-(d/R)**2,t=-Math.min(22,H0[i]*.85+4)*u*u;if(DZ[i]>t){DZ[i]=t;DV[i]=0}}}}
+  else if(h.tool==='slap'){const mx=h.x-h.sx,my=h.y-h.sy;if(Math.hypot(mx,my)>.5){const R=34;for(let i=0;i<n;i++){const d=Math.hypot(X[i]-h.x,Y[i]-h.y);if(d<R)DV[i]-=900*(1-d/R)}}}
+  else if(h.tool==='pinch'){const s=h.sel;for(let j=0;j<s.length;j+=4){const i=s[j],t=7*s[j+1];if(DZ[i]<t)DZ[i]+=(t-DZ[i])*.2}}
  }}
 function pick(h){
  const {X,Y,n,part}=B;h.sel=[];
@@ -367,13 +388,17 @@ const toWorld=(cx,cy)=>{const r=st.getBoundingClientRect();return[(cx-r.left-ox)
 /* ---------- WebGL ---------- */
 const vs=`attribute vec2 p;attribute vec2 uv;uniform vec4 v;varying vec2 t;void main(){t=uv;vec2 s=vec2(p.x*v.x+v.y,p.y*v.x+v.z);gl_Position=vec4(s.x/v.w*2.0-1.0,1.0-s.y/${'H'}*2.0,0,1);}`;
 const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(o));return o};
-let prog,bufP,bufU,bufI,tex,uV,uH;
+let prog,bufP,bufU,bufI,bufN,tex,uV,uH,uL;
 function glInit(){
  prog=gl.createProgram();
- gl.attachShader(prog,sh(gl.VERTEX_SHADER,`attribute vec2 p;attribute vec2 uv;uniform vec4 v;uniform float h;varying vec2 t;void main(){t=uv;vec2 s=vec2(p.x*v.x+v.y,p.y*v.x+v.z);gl_Position=vec4(s.x/v.w*2.0-1.0,1.0-s.y/h*2.0,0,1);}`));
- gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,`precision mediump float;varying vec2 t;uniform sampler2D tx;void main(){gl_FragColor=texture2D(tx,t);}`));
+ gl.attachShader(prog,sh(gl.VERTEX_SHADER,`attribute vec2 p;attribute vec2 uv;attribute vec4 nr;uniform vec4 v;uniform float h;varying vec2 t;varying vec4 n;void main(){t=uv;n=nr;vec2 s=vec2(p.x*v.x+v.y,p.y*v.x+v.z);gl_Position=vec4(s.x/v.w*2.0-1.0,1.0-s.y/h*2.0,0,1);}`));
+ // skin lighting: soft key light from upper left, a little sheen, darker in dents
+ gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,`precision mediump float;varying vec2 t;varying vec4 n;uniform sampler2D tx;uniform float lit;
+ void main(){vec4 c=texture2D(tx,t);vec3 N=normalize(n.xyz);vec3 L=normalize(vec3(-.45,-.65,.75));vec3 Hh=normalize(L+vec3(0,0,1));
+  float d=max(dot(N,L),0.0),sp=pow(max(dot(N,Hh),0.0),36.0)*.28,ao=clamp(1.0+n.w/45.0,.55,1.0);
+  float sh=mix(1.0,(.42+.72*d)*ao,lit);gl_FragColor=vec4(c.rgb*sh+vec3(sp*lit)*c.a,c.a);}`));
  gl.linkProgram(prog);gl.useProgram(prog);
- bufP=gl.createBuffer();bufU=gl.createBuffer();bufI=gl.createBuffer();tex=gl.createTexture();
+ bufP=gl.createBuffer();bufU=gl.createBuffer();bufI=gl.createBuffer();bufN=gl.createBuffer();tex=gl.createTexture();uL=gl.getUniformLocation(prog,'lit');
  uV=gl.getUniformLocation(prog,'v');uH=gl.getUniformLocation(prog,'h');
  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
 }
@@ -384,12 +409,25 @@ function upload(){
  const uv=new Float32Array(B.n*2);for(let i=0;i<B.n;i++){const t=B.toUV(B.RX[i],B.RY[i]);uv[i*2]=t[0];uv[i*2+1]=t[1]}
  gl.bindBuffer(gl.ARRAY_BUFFER,bufU);gl.bufferData(gl.ARRAY_BUFFER,uv,gl.STATIC_DRAW);
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bufI);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(B.tri),gl.STATIC_DRAW);
- B.pos=new Float32Array(B.n*2);
+ B.pos=new Float32Array(B.n*2);B.nbuf=null;
 }
 function render(){
  gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
  const {X,Y,n,pos}=B;for(let i=0;i<n;i++){pos[i*2]=X[i];pos[i*2+1]=Y[i]}
+ // height of the surface: rest thickness, thicker where flesh is squeezed together (volume kept), plus dents
+ const{TI,H0,VA0,VA,HT,DZ,NRM}=B;VA.fill(0);
+ for(let k=0;k<TI.length;k+=3){const a=TI[k],b=TI[k+1],c=TI[k+2],A=Math.abs(.5*((X[b]-X[a])*(Y[c]-Y[a])-(Y[b]-Y[a])*(X[c]-X[a])))/3;VA[a]+=A;VA[b]+=A;VA[c]+=A}
+ for(let i=0;i<n;i++){const r=VA[i]>1e-6?Math.sqrt(VA0[i]/VA[i]):1;HT[i]=Math.max(-H0[i]*.3,H0[i]*Math.min(1.9,Math.max(.55,r))+DZ[i])}
+ NRM.fill(0);
+ for(let k=0;k<TI.length;k+=3){const a=TI[k],b=TI[k+1],c=TI[k+2];
+  const ux=X[b]-X[a],uy=Y[b]-Y[a],uz=HT[b]-HT[a],vx=X[c]-X[a],vy=Y[c]-Y[a],vz=HT[c]-HT[a];
+  let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;if(nz<0){nx=-nx;ny=-ny;nz=-nz}
+  for(const i of[a,b,c]){NRM[i*3]+=nx;NRM[i*3+1]+=ny;NRM[i*3+2]+=nz}}
+ if(!B.nbuf)B.nbuf=new Float32Array(n*4);
+ for(let i=0;i<n;i++){B.nbuf[i*4]=NRM[i*3];B.nbuf[i*4+1]=NRM[i*3+1];B.nbuf[i*4+2]=NRM[i*3+2]+1e-6;B.nbuf[i*4+3]=Math.min(0,DZ[i])}
  gl.useProgram(prog);
+ const ln=gl.getAttribLocation(prog,'nr');gl.bindBuffer(gl.ARRAY_BUFFER,bufN);gl.bufferData(gl.ARRAY_BUFFER,B.nbuf,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(ln);gl.vertexAttribPointer(ln,4,gl.FLOAT,false,0,0);
+ gl.uniform1f(uL,lighting?1:0);
  gl.bindBuffer(gl.ARRAY_BUFFER,bufP);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.DYNAMIC_DRAW);
  const lp=gl.getAttribLocation(prog,'p'),lu=gl.getAttribLocation(prog,'uv');
  gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,2,gl.FLOAT,false,0,0);
@@ -403,7 +441,7 @@ function render(){
  let mn=1e9,mx=-1e9,low=-1e9;for(let i=0;i<n;i++){if(Y[i]>FLOOR-25){mn=Math.min(mn,X[i]);mx=Math.max(mx,X[i])}low=Math.max(low,Y[i])}
  if(mx>mn){oc.fillStyle='rgba(0,0,0,.35)';oc.beginPath();oc.ellipse(ox+(mn+mx)/2*scale,fy+3,(mx-mn)/2*scale+12,6,0,0,7);oc.fill()}
  if(showMesh){oc.strokeStyle='rgba(120,220,255,.35)';oc.lineWidth=.7;oc.beginPath();const s=B.spr;for(let k=0;k<s.length;k+=3){if(Math.abs(B.pts[s[k]].gx-B.pts[s[k+1]].gx)>1||Math.abs(B.pts[s[k]].gy-B.pts[s[k+1]].gy)>1)continue;oc.moveTo(ox+X[s[k]]*scale,oy+Y[s[k]]*scale);oc.lineTo(ox+X[s[k+1]]*scale,oy+Y[s[k+1]]*scale)}oc.stroke()}
- for(const h of P.values()){oc.strokeStyle='rgba(255,154,92,.9)';oc.lineWidth=2;oc.beginPath();oc.arc(ox+h.x*scale,oy+h.y*scale,(h.tool==='poke'?16:h.tool==='slap'?30:10)*scale,0,7);oc.stroke()}
+ for(const h of P.values()){oc.strokeStyle='rgba(255,154,92,.9)';oc.lineWidth=2;oc.beginPath();oc.arc(ox+h.x*scale,oy+h.y*scale,(h.tool==='poke'?24:h.tool==='slap'?30:10)*scale,0,7);oc.stroke()}
 }
 
 /* ---------- loop ---------- */
@@ -437,6 +475,7 @@ $('presets').onclick=e=>{const b=e.target.closest('button');if(!b)return;Object.
 $('mesh').onclick=e=>{showMesh=!showMesh;e.target.setAttribute('aria-pressed',showMesh)};
 $('slow').onclick=e=>{slow=!slow;e.target.setAttribute('aria-pressed',slow)};
 $('reset').onclick=()=>reset();
+$('lit').onclick=e=>{lighting=!lighting;e.target.setAttribute('aria-pressed',lighting)};
 $('pause').onclick=e=>{paused=!paused;e.target.setAttribute('aria-pressed',paused)};
 $('nudge').onclick=()=>{const vx=(Math.random()-.5)*500,vy=-250-Math.random()*250,w=(Math.random()-.5)*4;for(let i=0;i<B.n;i++){B.VX[i]+=vx-(B.Y[i]-B.rcy)*w;B.VY[i]+=vy+(B.X[i]-B.rcx)*w}};
 addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;const k=e.key.toLowerCase();if(k===' '){e.preventDefault();$('pause').click()}else if(k==='n')$('nudge').click();else if(k==='r')reset()});
