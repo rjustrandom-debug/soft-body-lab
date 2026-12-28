@@ -273,6 +273,7 @@ function build(kind,img,det){
   RIG:Float32Array.from(pts,q=>[0,7,10,13,16].includes(q.part)?1:0),RX:Float32Array.from(pts,q=>q.x),RY:Float32Array.from(pts,q=>q.y),FAT:Float32Array.from(pts,fatOf),
   DX:new Float32Array(n),DY:new Float32Array(n),CN:new Float32Array(n),
   part:Int16Array.from(pts,q=>q.part)});
+ {const hi=[];pts.forEach((q,i)=>{if(q.part===0)hi.push(i)});B.HEADI=(hi.length&&hi.length<pts.length*.4)?Int32Array.from(hi):null}
  // cluster rest data
  B.cl=clusters.map(m=>{let cx=0,cy=0;for(const i of m){cx+=B.RX[i];cy+=B.RY[i]}cx/=m.length;cy/=m.length;return{m:Int32Array.from(m),qx:Float32Array.from(m,i=>B.RX[i]-cx),qy:Float32Array.from(m,i=>B.RY[i]-cy)}});
  let cx=0,cy=0;for(let i=0;i<n;i++){cx+=B.RX[i];cy+=B.RY[i]}B.rcx=cx/n;B.rcy=cy/n;
@@ -326,6 +327,11 @@ function step(dt){
    const gax=.5*(Y[b]-Y[c]),gay=.5*(X[c]-X[b]),gbx=.5*(Y[c]-Y[a]),gby=.5*(X[a]-X[c]),gcx=.5*(Y[a]-Y[b]),gcy=.5*(X[b]-X[a]);
    const den=gax*gax+gay*gay+gbx*gbx+gby*gby+gcx*gcx+gcy*gcy;
    if(den>1e-9){const lam=-(A-TA[t])/den*ka;X[a]+=lam*gax;Y[a]+=lam*gay;X[b]+=lam*gbx;Y[b]+=lam*gby;X[c]+=lam*gcx;Y[c]+=lam*gcy}}
+  // the head is bone: all its points move as one solid piece (no squash or wobble inside it)
+  if(B.HEADI&&B.HEADI.length){const H=B.HEADI,L=H.length;let cx=0,cy=0,rx=0,ry=0;for(let k=0;k<L;k++){cx+=X[H[k]];cy+=Y[H[k]];rx+=RX[H[k]];ry+=RY[H[k]]}cx/=L;cy/=L;rx/=L;ry/=L;
+   let s=0,co=0;for(let k=0;k<L;k++){const i=H[k],qx=RX[i]-rx,qy=RY[i]-ry,px=X[i]-cx,py=Y[i]-cy;s+=qx*py-qy*px;co+=qx*px+qy*py}
+   const an=Math.atan2(s,co),cs=Math.cos(an),sn=Math.sin(an);
+   for(let k=0;k<L;k++){const i=H[k],qx=RX[i]-rx,qy=RY[i]-ry;X[i]=cx+cs*qx-sn*qy;Y[i]=cy+sn*qx+cs*qy}}
   // springs keep the skin together
   const ks=lerp(.04,.25,back);
   for(let k=0;k<spr.length;k+=3){const i=spr[k],j=spr[k+1],r=spr[k+2];const dx=X[j]-X[i],dy=Y[j]-Y[i],d=Math.hypot(dx,dy)||1e-6;const f=(d-r)/d*.5*ks*(1-soft*.6*(FAT[i]+FAT[j])*.5);X[i]+=dx*f;Y[i]+=dy*f;X[j]-=dx*f;Y[j]-=dy*f}
